@@ -588,17 +588,40 @@ jobs:
           name: deepep-sail-ubuntu2404-py312
           path: output/test-artifact
 
-      - name: Download sailSHMEM runtime
-        uses: actions/download-artifact@v4
-        with:
-          name: deepep-sailshmem-hggcrt13-ubuntu2404
-          path: output/sailshmem
+      - name: Download and verify hardware runtimes from Artifactory
+        timeout-minutes: 45
+        env:
+          SAILSHMEM_URL: ${{ needs.prepare.outputs.sailshmem_url }}
+          SAILSHMEM_SHA256: ${{ needs.prepare.outputs.sailshmem_sha256 }}
+          PCCL_URL: ${{ needs.prepare.outputs.pccl_url }}
+          PCCL_SHA256: ${{ needs.prepare.outputs.pccl_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y --no-install-recommends curl unzip
+          fi
 
-      - name: Download PCCL runtime
-        uses: actions/download-artifact@v4
-        with:
-          name: deepep-pccl-hggcrt13-ubuntu2404
-          path: output/pccl
+          fetch_runtime() (
+            local url="$1" checksum="$2" package="$3" archive="$4" destination="$5"
+            local staging
+            mkdir -p "$destination"
+            staging="$(mktemp -d "$destination/.runtime.XXXXXX")"
+            trap 'rm -rf -- "$staging"' EXIT
+
+            echo "Downloading $package from Artifactory"
+            curl --fail --silent --show-error --location \
+              --retry 2 --retry-all-errors --retry-max-time 900 \
+              --connect-timeout 30 --max-time 900 --speed-limit 65536 --speed-time 90 \
+              --output "$staging/$package" "$url"
+            printf '%s  %s\n' "$checksum" "$staging/$package" | sha256sum -c -
+            unzip -j "$staging/$package" "$archive" -d "$staging"
+            gzip -t "$staging/$archive"
+            mv -f -- "$staging/$archive" "$destination/$archive"
+          )
+
+          fetch_runtime "$SAILSHMEM_URL" "$SAILSHMEM_SHA256" "$SAILSHMEM_PACKAGE" "$SAILSHMEM_ARCHIVE" output/sailshmem
+          fetch_runtime "$PCCL_URL" "$PCCL_SHA256" "$PCCL_PACKAGE" "$PCCL_ARCHIVE" output/pccl
 
       - name: Validate source, wheel and native CSV
         run: |
