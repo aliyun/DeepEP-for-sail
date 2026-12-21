@@ -653,7 +653,7 @@ jobs:
             tar -zxf "$SOURCE_DIR/output/pccl/pccl_hggcrt13_ubuntu2404.tar.gz" -C "${PCCL_HOME}" --strip-components=1
             source "${PCCL_HOME}/envsetup.sh" ""
             test -f "${PCCL_HOME}/lib/libpccl.so"
-            export PIP_INDEX_URL=https://art-pub.eng.t-head.cn/artifactory/api/pypi/ptgai-pypi/simple
+            export PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
             python -m pip install nvtx
             cd output/test-artifact
             sha256sum -c SHA256SUMS
