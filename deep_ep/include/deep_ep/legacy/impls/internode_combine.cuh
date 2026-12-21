@@ -436,34 +436,35 @@ combine(int4* combined_x, float* combined_topk_weights,
                 auto token_idx = static_cast<int64_t>(__shfl_sync(0xffffffff, token_start_idx, current_rdma_idx));
                 int num_tokens_in_chunk = __shfl_sync(0xffffffff, min(num_max_nvl_chunked_send_tokens, token_end_idx - token_start_idx), current_rdma_idx);
 
-                // Send by chunk
-                for (int chunk_idx = 0; chunk_idx < num_tokens_in_chunk; ++ chunk_idx, ++ token_idx) {
-                    // Get an empty slot
-                    int dst_slot_idx = 0;
-                    if (lane_id == current_rdma_idx) {
-                        dst_slot_idx = (cached_channel_tail_idx ++) % num_max_nvl_chunked_recv_tokens_per_rdma;
-                        dst_slot_idx = current_rdma_idx * num_max_nvl_chunked_recv_tokens_per_rdma + dst_slot_idx;
-                    }
-                    dst_slot_idx = __shfl_sync(0xffffffff, dst_slot_idx, current_rdma_idx);
-
-                    // Copy data
+                // The prefix layout already groups a contiguous token run by destination.
+                // Reserve the run once. A wrapped ring needs two independent copies.
+                const int capacity = num_max_nvl_chunked_recv_tokens_per_rdma;
+                const int first = __shfl_sync(0xffffffff, cached_channel_tail_idx, current_rdma_idx) % capacity;
+                const bool remote = dst_nvl_rank != nvl_rank;
+                int done = 0;
+                while (done < num_tokens_in_chunk) {
+                    const int offset = done == 0 ? first : 0;
+                    const int num_contiguous_tokens = min(num_tokens_in_chunk - done, capacity - offset);
+                    const int dst_slot_idx = current_rdma_idx * capacity + offset;
+                    const auto src_token_idx = token_idx + done;
 #ifndef BYPASS_ICN
-                    auto shifted_x_buffers = nvl_channel_x.buffer() + dst_slot_idx * hidden_int4;
-                    auto shifted_x = x + token_idx * hidden_int4;
-
+                    auto src = x + src_token_idx * hidden_int4;
+                    auto dst = nvl_channel_x.buffer() + dst_slot_idx * hidden_int4;
+                    const int num_int4 = num_contiguous_tokens * hidden_int4;
                     __syncwarp();
-                    RemoteBulkCopy<int4, (kNumRanksPerNode > 8 ? 1 : 4)>(shifted_x, shifted_x_buffers, hidden_int4, lane_id, dst_nvl_rank != nvl_rank);
+                    RemoteBulkCopy<int4, (kNumRanksPerNode > 8 ? 1 : 4)>(src, dst, num_int4, lane_id, remote);
 #endif
-
-                    // Copy source meta
-                    if (lane_id == 0)
-                        st_na_global(nvl_channel_src_meta.buffer() + dst_slot_idx, ld_nc_global(src_meta + token_idx));
-
-                    // Copy `topk_weights`
-                    if (lane_id < num_topk)
-                        st_na_global(nvl_channel_topk_weights.buffer() + dst_slot_idx * num_topk + lane_id, ld_nc_global(topk_weights + token_idx * num_topk + lane_id));
+                    for (int j = lane_id; j < num_contiguous_tokens; j += 32)
+                        st_na_global(nvl_channel_src_meta.buffer() + dst_slot_idx + j, ld_nc_global(src_meta + src_token_idx + j));
+                    for (int j = lane_id; j < num_contiguous_tokens * num_topk; j += 32)
+                        st_na_global(nvl_channel_topk_weights.buffer() + dst_slot_idx * num_topk + j,
+                                     ld_nc_global(topk_weights + src_token_idx * num_topk + j));
+                    done += num_contiguous_tokens;
                 }
-                lane_id == current_rdma_idx ? (token_start_idx = static_cast<int>(token_idx)) : 0;
+                if (lane_id == current_rdma_idx) {
+                    token_start_idx += num_tokens_in_chunk;
+                    cached_channel_tail_idx += num_tokens_in_chunk;
+                }
             }
 
             // Move queue tail
