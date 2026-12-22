@@ -10,6 +10,8 @@ namespace deep_ep::legacy::eic {
 // The dispatch marker selects EIC paths independently of data batching.
 constexpr uint32_t kPutDispatch = 1u << 2;
 constexpr uint64_t kRecvCqBatch = 32;
+constexpr uint8_t kDisableEvenPaths = 0x50;
+constexpr uint8_t kDisableOddPaths = 0xa0;
 
 __device__ static __forceinline__ uint32_t ll_dispatch_put_flags(int /*num_tokens*/) {
     return kPutDispatch;
@@ -18,7 +20,7 @@ __device__ static __forceinline__ uint32_t ll_dispatch_put_flags(int /*num_token
 // With one PE per PPU and an even number of PEs per node, local and
 // global PE parity agree. SE bits 4..7 disable paths 0..3 respectively.
 __device__ static __forceinline__ void select_ll_paths(ibgda_eic_sqe &sqe, int pe) {
-    sqe.se |= (pe & 1) ? 0x50 : 0xa0;
+    sqe.se |= (pe & 1) ? kDisableEvenPaths : kDisableOddPaths;
     sqe.round_robin = 1;
 }
 
