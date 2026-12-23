@@ -69,6 +69,7 @@ env/
 *.orig
 *.txt
 *.json*
+!/.github/xtest/daily/M890P_cx8-*.json
 # Test artifacts
 test-results/
 coverage/
