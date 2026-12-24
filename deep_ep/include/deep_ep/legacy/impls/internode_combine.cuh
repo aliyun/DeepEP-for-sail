@@ -454,8 +454,12 @@ combine(int4* combined_x, float* combined_topk_weights,
                     __syncwarp();
                     RemoteBulkCopy<int4, (kNumRanksPerNode > 8 ? 1 : 4)>(src, dst, num_int4, lane_id, remote);
 #endif
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ == 100
+                    // The forwarder uses combined_nvl_head. Keep this unused copy
+                    // on PPU 1.0 because removing it reduced throughput on 810E.
                     for (int j = lane_id; j < num_contiguous_tokens; j += 32)
                         st_na_global(nvl_channel_src_meta.buffer() + dst_slot_idx + j, ld_nc_global(src_meta + src_token_idx + j));
+#endif
                     for (int j = lane_id; j < num_contiguous_tokens * num_topk; j += 32)
                         st_na_global(nvl_channel_topk_weights.buffer() + dst_slot_idx * num_topk + j,
                                      ld_nc_global(topk_weights + src_token_idx * num_topk + j));
