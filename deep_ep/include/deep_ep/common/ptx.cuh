@@ -4,6 +4,7 @@
 
 #include <deep_ep/common/compiled.cuh>
 #include <deep_ep/common/exception.cuh>
+#include <deep_ep/legacy/common/st_cg.cuh>
 
 namespace deep_ep::elastic::ptx {
 
@@ -87,6 +88,7 @@ __forceinline__ __device__ void cp_async_ca_warp(
     }
 }
 
+template <bool kStoreCG = false>
 __forceinline__ __device__ void store_smem_warp(
     const void* dst_ptr, const void* src_ptr, const int& num_bytes,
     const TMACacheHint& hint = TMACacheHint::kEvictNormal) {
@@ -97,7 +99,11 @@ __forceinline__ __device__ void store_smem_warp(
     auto gmem_dst = static_cast<int4*>(const_cast<void*>(dst_ptr));
     auto smem_src = static_cast<const int4*>(src_ptr);
     for (int i = lane_idx; i < num_int4; i += 32) {
-        gmem_dst[i] = smem_src[i];
+        if constexpr (kStoreCG) {
+            ::deep_ep::legacy::st_cg_global(gmem_dst + i, smem_src[i]);
+        } else {
+            gmem_dst[i] = smem_src[i];
+        }
     }
 }
 
@@ -114,6 +120,7 @@ __forceinline__ __device__ void tma_store_1d_lane(
     }
 }
 
+template <bool kStoreCG = false>
 __forceinline__ __device__ void store_smem_warp_iter(
     const void* dst_ptr, const void* src_ptr, const int& num_bytes) {
     // SM80: warp-cooperative iteration over per-lane destinations.
@@ -126,7 +133,7 @@ __forceinline__ __device__ void store_smem_warp_iter(
         auto hi = __shfl_sync(0xffffffff, static_cast<unsigned>(dst_val >> 32), src_lane);
         auto dest = reinterpret_cast<void*>(
             static_cast<uintptr_t>(lo) | (static_cast<uintptr_t>(hi) << 32));
-        store_smem_warp(dest, src_ptr, num_bytes);
+        store_smem_warp<kStoreCG>(dest, src_ptr, num_bytes);
         active ^= (1u << src_lane);
     }
 }

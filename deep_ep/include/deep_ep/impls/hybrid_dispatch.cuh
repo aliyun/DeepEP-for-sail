@@ -7,8 +7,17 @@
 #include <deep_ep/common/math.cuh>
 #include <deep_ep/common/ptx.cuh>
 
-
 namespace deep_ep::elastic {
+
+// Use cache-global stores for the token tail and routing metadata.
+// Keep the existing fences and publication stores for transport progress.
+template <typename T>
+__forceinline__ __device__ void dispatch_store_cg(T* dst, T value) {
+    if constexpr (sizeof(T) == 4 or sizeof(T) == 8)
+        ::deep_ep::legacy::st_cg_global(dst, value);
+    else
+        *dst = value;
+}
 
 template <bool kDoCPUSync,
           bool kReuseSlotIndices,
@@ -305,7 +314,7 @@ hybrid_dispatch_impl(
 
                     // Store into global memory
                     if (idx < n + is_exclusive)
-                        out[idx] = sum;
+                        dispatch_store_cg(out + idx, sum);
 
                     // Update `psum` by using the last lane's value
                     psum = ptx::exchange(sum, 31);
@@ -389,7 +398,7 @@ hybrid_dispatch_impl(
                 if (topk_weights != nullptr)
                     smem_buffer.get_topk_weights_ptr()[lane_idx] = __ldg(topk_weights + token_idx * kNumTopk + lane_idx);
                 if (copied_topk_idx != nullptr)
-                    copied_topk_idx[token_idx * kNumTopk + lane_idx] = uncasted_dst_expert_idx;
+                    dispatch_store_cg(copied_topk_idx + token_idx * kNumTopk + lane_idx, uncasted_dst_expert_idx);
             }
             __syncwarp();
 
@@ -439,7 +448,7 @@ hybrid_dispatch_impl(
 
                 const int kTailBytes = token_layout.get_num_bytes<false>() - kNumHiddenBytes;
                 if (has_remote_dst and kTailBytes > 0) {
-                    ptx::store_smem_warp(
+                    ptx::store_smem_warp<true>(
                         math::advance_ptr(
                             scaleout_send_buffer.get_token_buffer(token_idx).get_base_ptr(),
                             static_cast<int64_t>(kNumHiddenBytes)),
@@ -448,7 +457,7 @@ hybrid_dispatch_impl(
                         kTailBytes);
                 }
                 if (kTailBytes > 0) {
-                    ptx::store_smem_warp_iter(
+                    ptx::store_smem_warp_iter<true>(
                         local_dst == nullptr ? nullptr :
                             math::advance_ptr(local_dst, static_cast<int64_t>(kNumHiddenBytes)),
                         math::advance_ptr(smem_buffer.get_base_ptr(),
@@ -662,15 +671,15 @@ hybrid_dispatch_impl(
 
                     // Source token index and last token index flag
                     if (ptx::elect_one_sync()) {
-                        metadata_ptr[0] = smem_buffer.get_src_token_global_idx_ptr()[0];
-                        metadata_ptr[1] = slot_idx == (end_slot_idx - 1);
+                        dispatch_store_cg(metadata_ptr, smem_buffer.get_src_token_global_idx_ptr()[0]);
+                        dispatch_store_cg(metadata_ptr + 1, int(slot_idx == (end_slot_idx - 1)));
                     }
 
                     // Second, original top-k indices and destination slots
                     if (lane_idx < kNumTopk) {
-                        metadata_ptr[2 + lane_idx] = stored_dst_scaleup_rank_idx;
-                        metadata_ptr[2 + kNumTopk + lane_idx] = stored_dst_slot_idx;
-                        dst_slot_idx_ptr[lane_idx] = stored_dst_slot_idx;
+                        dispatch_store_cg(metadata_ptr + 2 + lane_idx, stored_dst_scaleup_rank_idx);
+                        dispatch_store_cg(metadata_ptr + 2 + kNumTopk + lane_idx, stored_dst_slot_idx);
+                        dispatch_store_cg(dst_slot_idx_ptr + lane_idx, stored_dst_slot_idx);
                     }
                 }
                 num_tokens_processed += 1;
@@ -680,7 +689,7 @@ hybrid_dispatch_impl(
 
         // Assign the source token index part of the metadata into `-1` as an ending mark
         if (not kReuseSlotIndices and ptx::elect_one_sync())
-            token_metadata_at_forward[num_tokens_processed * kNumForwardMetadataDims] = -1;
+            dispatch_store_cg(token_metadata_at_forward + num_tokens_processed * kNumForwardMetadataDims, -1);
         __syncwarp();
 
         // Update linked list's ending position
